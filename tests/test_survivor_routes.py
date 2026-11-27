@@ -179,6 +179,82 @@ def test_pick_on_locked_week_returns_409(mock_sb, authed_client):
 
 
 # ---------------------------------------------------------------------------
+# pick: existing pick already locked -> 409, even if the NEW game is still open
+# (a member whose Thursday team lost must not be able to swap to a Sunday game)
+# ---------------------------------------------------------------------------
+
+def _locked_then_open_tables():
+    tables = _base_tables()
+    tables["teams"] += [{"id": "team-C", "ext_id": "ext-C"},
+                        {"id": "team-D", "ext_id": "ext-D"}]
+    tables["game_results"] = [
+        # Thursday game, long since kicked off.
+        {"espn_game_id": "g-thu", "competition_id": "c1", "week": 1,
+         "kickoff_at": "2020-01-02T18:00:00+00:00",
+         "home_team_id": "ext-A", "away_team_id": "ext-B"},
+        # Sunday game, far in the future (still pickable on its own).
+        {"espn_game_id": "g-sun", "competition_id": "c1", "week": 1,
+         "kickoff_at": "2099-01-04T18:00:00+00:00",
+         "home_team_id": "ext-C", "away_team_id": "ext-D"},
+    ]
+    tables["survivor_entries"] = [
+        {"id": "e1", "pool_id": "pool-1", "member_id": "m1", "status": "active"},
+    ]
+    return tables
+
+
+@patch("routes.survivor.get_service_client")
+def test_pick_change_rejected_once_existing_pick_is_locked(mock_sb, authed_client):
+    tables = _locked_then_open_tables()
+    tables["survivor_picks"] = [
+        {"id": "p1", "entry_id": "e1", "week": 1, "team_ref": "team-A",
+         "espn_game_id": "g-thu", "result": "pending"},
+    ]
+    sb = FakeSb(tables)
+    mock_sb.return_value = sb
+
+    resp = authed_client.post("/pool/pool-1/survivor/pick", json={
+        "week": 1, "team_ref": "team-C", "espn_game_id": "g-sun",
+    })
+    assert resp.status_code == 409
+    assert len(sb.tables["survivor_picks"]) == 1
+    assert sb.tables["survivor_picks"][0]["team_ref"] == "team-A"
+    assert sb.tables["survivor_picks"][0]["espn_game_id"] == "g-thu"
+
+
+@patch("routes.survivor.get_service_client")
+def test_pick_change_allowed_while_existing_pick_is_still_open(mock_sb, authed_client):
+    tables = _locked_then_open_tables()
+    tables["survivor_picks"] = [
+        {"id": "p1", "entry_id": "e1", "week": 1, "team_ref": "team-C",
+         "espn_game_id": "g-sun", "result": "pending"},
+    ]
+    sb = FakeSb(tables)
+    mock_sb.return_value = sb
+
+    resp = authed_client.post("/pool/pool-1/survivor/pick", json={
+        "week": 1, "team_ref": "team-D", "espn_game_id": "g-sun",
+    })
+    assert resp.status_code == 200
+    assert len(sb.tables["survivor_picks"]) == 1
+    assert sb.tables["survivor_picks"][0]["team_ref"] == "team-D"
+    assert sb.tables["survivor_picks"][0].get("updated_at")
+
+
+@patch("routes.survivor.get_service_client")
+def test_first_pick_allowed_when_another_game_that_week_has_kicked_off(mock_sb, authed_client):
+    tables = _locked_then_open_tables()
+    sb = FakeSb(tables)
+    mock_sb.return_value = sb
+
+    resp = authed_client.post("/pool/pool-1/survivor/pick", json={
+        "week": 1, "team_ref": "team-C", "espn_game_id": "g-sun",
+    })
+    assert resp.status_code == 200
+    assert sb.tables["survivor_picks"][0]["team_ref"] == "team-C"
+
+
+# ---------------------------------------------------------------------------
 # pick: open week -> 200 and persists
 # ---------------------------------------------------------------------------
 

@@ -724,12 +724,41 @@ def submit_survivor_pick(pool_id):
         return jsonify({"error": "Picks are locked for this week"}), 409
 
     entry = get_or_create_entry(sb, pool_id, member["id"])
+
+    # The lock check above only covers the game being picked. A member who
+    # already holds a pick for this week whose OWN game has locked (e.g. a
+    # Thursday team that is losing or has lost) must not be able to swap onto
+    # a later game that is still open. Only the commissioner's assign-pick
+    # route may change a locked pick.
+    if _existing_pick_locked(sb, entry, week, week_sunday):
+        return jsonify({"error": f"Your Week {week} pick is locked"}), 409
+
     try:
         pick = submit_pick(sb, entry, week, team_ref, espn_game_id)
     except TeamAlreadyUsed as exc:
         return jsonify({"error": str(exc)}), 400
 
     return jsonify({"ok": True, "pick": pick})
+
+
+def _existing_pick_locked(sb, entry, week, week_sunday):
+    """True when `entry` already has a pick for `week` and that pick's own
+    game has passed its lock. A pick whose game row or kickoff can't be found
+    falls back to the week's Sunday 1 PM ET anchor."""
+    existing = sb.table("survivor_picks").select("espn_game_id").eq(
+        "entry_id", entry["id"]
+    ).eq("week", week).execute().data
+    if not existing:
+        return False
+    now = datetime.now(ET)
+    anchor = datetime.combine(week_sunday, time(13, 0), tzinfo=ET)
+    games = sb.table("game_results").select("kickoff_at").eq(
+        "espn_game_id", existing[0].get("espn_game_id")
+    ).eq("week", week).execute().data
+    kickoff = _parse_iso(games[0].get("kickoff_at")) if games else None
+    if kickoff is None:
+        return now >= anchor
+    return is_locked(now, kickoff.astimezone(ET), week_sunday)
 
 
 @survivor_bp.route("/pool/<pool_id>/survivor/buyback", methods=["POST"])

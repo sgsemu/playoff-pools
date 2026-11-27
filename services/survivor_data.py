@@ -10,6 +10,8 @@ try:
 except ImportError:  # pragma: no cover - postgrest always ships with supabase-py
     APIError = None
 
+from datetime import datetime, timezone
+
 from services.competitions import get_pool_competition_ids, teams_by_ref
 from services.survivor import resolve_week
 
@@ -75,6 +77,9 @@ def submit_pick(sb, entry, week, team_ref, espn_game_id, set_by="member", overri
         "espn_game_id": espn_game_id,
         "set_by": set_by,
         "override_note": override_note,
+        # Stamped on every write so a changed pick shows WHEN it changed --
+        # the column default only fires on the first insert.
+        "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     try:
         result = sb.table("survivor_picks").upsert(
